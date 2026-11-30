@@ -1,34 +1,55 @@
+from statistics import mean, pstdev
 
-# BMI 건강관리 프로그램 - 모듈 2
-# AI 사용: OpenAI ChatGPT (GPT-6)
-# 사용 목적: 모듈 2의 건강정보 관리 기능 구현 지원
-# 사용 날짜: 2026-11-17
-# AI 사용 프롬프트: BMI 건강정보 추가, 조회, 검색, 수정,
-# 삭제 및 통계 기능을 구현하는 코드 작성
-
-import statistics
-from datetime import datetime
+from health_db import HealthManager as DBHealthManager
 
 
-class HealthManager:
-    """건강정보를 관리하는 클래스"""
+class HealthManager(DBHealthManager):
+    """모듈 1의 데이터 관리자에 건강정보 관리 기능을 추가한다."""
 
-    def __init__(self, records=None):
-        self.records = records if records is not None else []
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
 
-    # BMI 계산
-    def calculate_bmi(self, height, weight):
-        height = float(height)
-        weight = float(weight)
+    def _records(self):
+        """모듈 1이 관리하는 건강정보 목록을 반환한다."""
+        if hasattr(self, "records"):
+            return self.records
+        if hasattr(self, "health_records"):
+            return self.health_records
+        if hasattr(self, "health_list"):
+            return self.health_list
 
-        if height <= 0 or weight <= 0:
-            raise ValueError("키와 몸무게는 0보다 커야 합니다.")
+        raise AttributeError(
+            "health_db.py에서 건강정보 목록 변수 이름을 확인하세요."
+        )
 
-        bmi = weight / ((height / 100) ** 2)
+    def _get_value(self, record, key, default=None):
+        """레코드가 딕셔너리 또는 객체인 경우 값을 가져온다."""
+        if isinstance(record, dict):
+            return record.get(key, default)
+        return getattr(record, key, default)
+
+    def _set_value(self, record, key, value):
+        """레코드가 딕셔너리 또는 객체인 경우 값을 변경한다."""
+        if isinstance(record, dict):
+            record[key] = value
+        else:
+            setattr(record, key, value)
+
+    def _find_by_id(self, record_id):
+        """식별번호로 레코드를 찾아 반환한다. 없으면 None을 반환한다."""
+        for record in self._records():
+            if self._get_value(record, "id") == record_id:
+                return record
+        return None
+
+    def _calculate_bmi(self, height, weight):
+        """키(cm)와 몸무게(kg)로 BMI를 계산한다."""
+        height_meter = height / 100
+        bmi = weight / (height_meter ** 2)
         return round(bmi, 2)
 
-    # 비만도 판정
-    def calculate_status(self, bmi):
+    def _get_status(self, bmi):
+        """BMI 값에 따라 비만도 상태를 반환한다."""
         if bmi < 18.5:
             return "저체중"
         elif bmi < 23:
@@ -38,158 +59,151 @@ class HealthManager:
         else:
             return "비만"
 
-    # 식별번호 자동 생성
-    def generate_id(self):
-        prefix = "P" + str(datetime.now().year) + "-"
-        numbers = []
+    def add_record(self, record):
+        """건강정보를 추가한다. 중복이면 False, 성공이면 True를 반환한다."""
+        records = self._records()
 
-        for record in self.records:
-            record_id = str(record.get("id", ""))
+        record_id = self._get_value(record, "id")
+        name = self._get_value(record, "name")
 
-            if record_id.startswith(prefix):
-                try:
-                    numbers.append(int(record_id.split("-")[1]))
-                except (ValueError, IndexError):
-                    pass
+        if record_id and self._find_by_id(record_id) is not None:
+            return False
 
-        number = max(numbers, default=0) + 1
-        return prefix + str(number).zfill(4)
+        birth_year = self._get_value(record, "birth_year")
+        gender = self._get_value(record, "gender")
 
-    # 1. 건강정보 추가
-    def add_record(self, name, birth_year, gender, height, weight):
-        name = str(name).strip()
-        gender = str(gender).strip()
+        for old_record in records:
+            if (
+                self._get_value(old_record, "name") == name
+                and self._get_value(old_record, "birth_year") == birth_year
+                and self._get_value(old_record, "gender") == gender
+            ):
+                return False
 
-        if not name or not gender:
-            raise ValueError("이름과 성별을 입력하세요.")
+        height = float(self._get_value(record, "height"))
+        weight = float(self._get_value(record, "weight"))
 
-        birth_year = int(birth_year)
-        height = float(height)
-        weight = float(weight)
+        if height <= 0 or weight <= 0:
+            raise ValueError("키와 몸무게는 0보다 커야 합니다.")
 
-        if birth_year <= 0 or birth_year > datetime.now().year:
-            raise ValueError("생년을 확인하세요.")
+        bmi = self._calculate_bmi(height, weight)
+        status = self._get_status(bmi)
 
-        bmi = self.calculate_bmi(height, weight)
+        self._set_value(record, "bmi", bmi)
+        self._set_value(record, "status", status)
 
-        # 중복 검사
-        for record in self.records:
-            if (record.get("name") == name
-                and record.get("birth_year") == birth_year
-                and record.get("gender") == gender):
-                raise ValueError("이미 등록된 사용자입니다.")
+        records.append(record)
+        self.save()  
+        return True
 
-        new_record = {
-            "id": self.generate_id(),
-            "name": name,
-            "birth_year": birth_year,
-            "gender": gender,
-            "height": height,
-            "weight": weight,
-            "bmi": bmi,
-            "status": self.calculate_status(bmi)
-        }
+    def get_records(self):
+        """전체 건강정보 목록을 반환한다."""
+        return self._records()
 
-        self.records.append(new_record)
-        return new_record.copy()
+    def get_record(self, record_id):
+        """식별번호에 해당하는 건강정보를 반환한다."""
+        return self._find_by_id(record_id)
 
-    # 2. 전체 목록 조회
-    def get_all_records(self):
-        return [record.copy() for record in self.records]
-
-    # 3. 이름 및 식별번호 검색
     def search_records(self, keyword):
+        """이름 또는 식별번호에 검색어가 포함된 레코드를 반환한다."""
+        result = []
         keyword = str(keyword).strip().lower()
 
-        return [
-            record.copy()
-            for record in self.records
-            if keyword in str(record.get("name", "")).lower()
-            or keyword in str(record.get("id", "")).lower()
-        ]
+        for record in self._records():
+            name = str(self._get_value(record, "name", "")).lower()
+            record_id = str(self._get_value(record, "id", "")).lower()
 
-    # 4. 건강정보 수정
-    def update_record(self, identifier, **changes):
-        record = next(
-            (r for r in self.records if r.get("id") == identifier),
-            None
-        )
+            if keyword in name or keyword in record_id:
+                result.append(record)
+
+        return result
+
+    def update_record(self, record_id, update_data):
+        """
+        식별번호로 건강정보를 수정한다.
+        update_data는 수정할 항목을 담은 딕셔너리이다.
+        예: {"height": 170, "weight": 65}
+        """
+        record = self._find_by_id(record_id)
 
         if record is None:
             return False
 
-        allowed = ["name", "birth_year", "gender", "height", "weight"]
+        allowed_fields = [
+            "name", "birth_year", "gender",
+            "height", "weight"
+        ]
 
-        # 변경할 데이터를 먼저 검사
-        updated = record.copy()
+        for key in allowed_fields:
+            if key in update_data:
+                self._set_value(record, key, update_data[key])
 
-        for key, value in changes.items():
-            if key not in allowed:
-                raise ValueError("수정할 수 없는 항목입니다.")
+        height = float(self._get_value(record, "height"))
+        weight = float(self._get_value(record, "weight"))
 
-            if key == "name":
-                value = str(value).strip()
-                if not value:
-                    raise ValueError("이름을 입력하세요.")
+        if height <= 0 or weight <= 0:
+            raise ValueError("키와 몸무게는 0보다 커야 합니다.")
 
-            elif key == "gender":
-                value = str(value).strip()
-                if not value:
-                    raise ValueError("성별을 입력하세요.")
+        bmi = self._calculate_bmi(height, weight)
+        status = self._get_status(bmi)
 
-            elif key == "birth_year":
-                value = int(value)
-                if value <= 0 or value > datetime.now().year:
-                    raise ValueError("생년을 확인하세요.")
+        self._set_value(record, "bmi", bmi)
+        self._set_value(record, "status", status)
+        self.save() 
 
-            elif key in ("height", "weight"):
-                value = float(value)
-                if value <= 0:
-                    raise ValueError("키와 몸무게는 양수여야 합니다.")
+        return True
 
-            updated[key] = value
+    def delete_record(self, record_id):
+        """식별번호에 해당하는 건강정보를 삭제한다."""
+        records = self._records()
+        record = self._find_by_id(record_id)
 
-        # BMI와 비만도 다시 계산
-        updated["bmi"] = self.calculate_bmi(
-            updated["height"], updated["weight"]
-        )
-        updated["status"] = self.calculate_status(updated["bmi"])
+        if record is None:
+            return False
 
-        record.update(updated)
-        return record.copy()
+        records.remove(record)
+        self.save()  
+        return True
 
-    # 5. 건강정보 삭제
-    def delete_record(self, identifier):
-        for i, record in enumerate(self.records):
-            if record.get("id") == identifier:
-                del self.records[i]
-                return True
-
-        return False
-
-    # 6. 건강정보 통계
     def get_statistics(self):
-        if not self.records:
-            return {
-                "인원수": 0,
-                "평균 키": 0,
-                "평균 몸무게": 0,
-                "평균 BMI": 0,
-                "키 표준편차": 0,
-                "몸무게 표준편차": 0,
-                "BMI 표준편차": 0
-            }
+        """
+        전체 인원수와 키, 몸무게, BMI의 평균 및 표준편차를 반환한다.
+        결과는 GUI나 콘솔에서 출력할 수 있도록 딕셔너리로 반환한다.
+        """
+        records = self._records()
 
-        heights = [r["height"] for r in self.records]
-        weights = [r["weight"] for r in self.records]
-        bmis = [r["bmi"] for r in self.records]
+        heights = []
+        weights = []
+        bmis = []
+
+        for record in records:
+            height = float(self._get_value(record, "height", 0))
+            weight = float(self._get_value(record, "weight", 0))
+            bmi = float(self._get_value(record, "bmi", 0))
+
+            if height > 0:
+                heights.append(height)
+            if weight > 0:
+                weights.append(weight)
+            if bmi > 0:
+                bmis.append(bmi)
+
+        def get_average(values):
+            if len(values) == 0:
+                return 0
+            return round(mean(values), 2)
+
+        def get_standard_deviation(values):
+            if len(values) == 0:
+                return 0
+            return round(pstdev(values), 2)
 
         return {
-            "인원수": len(self.records),
-            "평균 키": round(statistics.mean(heights), 2),
-            "평균 몸무게": round(statistics.mean(weights), 2),
-            "평균 BMI": round(statistics.mean(bmis), 2),
-            "키 표준편차": round(statistics.pstdev(heights), 2),
-            "몸무게 표준편차": round(statistics.pstdev(weights), 2),
-            "BMI 표준편차": round(statistics.pstdev(bmis), 2)
+            "count": len(records),
+            "average_height": get_average(heights),
+            "average_weight": get_average(weights),
+            "average_bmi": get_average(bmis),
+            "height_std": get_standard_deviation(heights),
+            "weight_std": get_standard_deviation(weights),
+            "bmi_std": get_standard_deviation(bmis)
         }
